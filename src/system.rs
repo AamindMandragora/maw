@@ -24,6 +24,12 @@ pub struct Record {
     pub services: Services,
 }
 
+// the record an activation that skipped every root step leaves: root files and system services as they were
+pub fn keep_root(record: &Record, services: Services) -> Record {
+    let system = record.services.iter().filter(|(scope, _)| *scope == Scope::System).cloned();
+    Record { copied: record.copied.clone(), services: services.into_iter().filter(|(scope, _)| *scope == Scope::User).chain(system).collect() }
+}
+
 // root files to copy or delete, and the record of copies they leave behind; linked is every destination now wanted as a link
 pub fn plan_copies(record: &Record, copies: &[Wanted], linked: &HashSet<&PathBuf>, force: bool) -> (Vec<Step>, BTreeMap<PathBuf, String>) {
     let wanted: HashSet<&PathBuf> = copies.iter().map(|file| &file.destination).collect();
@@ -327,6 +333,43 @@ mod tests {
         fs::remove_file(fixture.repo.module_file("greetd")).unwrap();
         assert_eq!(run(&fixture, false).steps, [Step::Delete { destination: greetd(&fixture) }]);
         assert!(!greetd(&fixture).exists());
+    }
+
+    #[test]
+    fn no_root_leaves_root_steps_for_the_next_activation() {
+        let fixture = fixture(&["greetd", "syssvc", "usersvc"]);
+        let no_root = || activate(&fixture.env, &fixture.runner, &fixture.repo, &Nobody, Options { no_root: true, ..Options::default() }).unwrap();
+        let enable = |scope, name: &str| Step::Enable { scope, name: name.into() };
+
+        // the user's own service goes in; the root file and the system service wait, and keep waiting
+        let first = no_root();
+        assert!(first.steps.contains(&enable(Scope::User, "usersvc")));
+        assert!(first.deferred.contains(&Step::Copy { destination: greetd(&fixture), backup: false }));
+        assert!(first.deferred.contains(&enable(Scope::System, "syssvc")));
+        assert!(!greetd(&fixture).exists());
+        let second = no_root();
+        assert!(second.steps.is_empty());
+        assert_eq!(second.deferred, first.deferred);
+
+        // a full activation does what waited, and nothing else
+        assert_eq!(run(&fixture, false).steps, first.deferred);
+        assert!(greetd(&fixture).exists());
+
+        // a dropped root file and system service are still known to be maw's afterwards
+        ["greetd", "syssvc"].iter().for_each(|name| fs::remove_file(fixture.repo.module_file(name)).unwrap());
+        let dropped = no_root();
+        assert!(dropped.steps.is_empty() && greetd(&fixture).exists());
+        assert_eq!(run(&fixture, false).steps, dropped.deferred);
+        assert!(!greetd(&fixture).exists());
+    }
+
+    #[test]
+    fn no_root_installs_no_packages() {
+        let fixture = fixture(&[]);
+        fs::write(fixture.repo.maw_file(), "{\n  packages = {\n    xbps = [ \"foot\" ];\n  };\n  services = { };\n  paths = { };\n}\n").unwrap();
+        let activation = activate(&fixture.env, &fixture.runner, &fixture.repo, &Nobody, Options { no_root: true, ..Options::default() }).unwrap();
+        assert_eq!(activation.deferred, [Step::Install { backend: "xbps".into(), package: "foot".into() }]);
+        assert!(!fixture.runner.calls.borrow().iter().any(|call| call.contains("xbps-install")));
     }
 
     #[test]

@@ -332,7 +332,7 @@ pub fn run(env: &Env, runner: &dyn Runner, command: Command) -> Result<()> {
     match command {
         Command::Init { target, path } => init(env, runner, &target, path.as_deref()),
         Command::Build { force } => build(env, runner, force),
-        Command::Activate { dry_run, force, no_commit, no_build } => activate(env, runner, Options { dry_run, force, no_build }, !no_commit),
+        Command::Activate { dry_run, force, no_commit, no_build } => activate(env, runner, Options { dry_run, force, no_build, ..Options::default() }, !no_commit),
         Command::Host { name } => host(env, runner, name.as_deref()),
         Command::Wallpaper { image } => wallpaper(env, runner, image.as_deref()),
         Command::Secret { action } => secret(env, runner, action),
@@ -843,7 +843,8 @@ fn secret(env: &Env, runner: &dyn Runner, action: SecretAction) -> Result<()> {
 }
 
 // sets the wallpaper theme from an image, a name in static/wallpapers/, or a random one there, then activates without
-// recording a generation; alone, shows the current one
+// recording a generation, or any root step: run from a key or a timer, a password prompt would hang unseen; alone, shows
+// the current one
 fn wallpaper(env: &Env, runner: &dyn Runner, image: Option<&str>) -> Result<()> {
     let repo = Repo::locate(env)?;
     let describe = |theme: &crate::theme::Theme| format!("{}: color {} of {}, {} {}", theme.image, theme.index + 1, theme.count, theme.settings.mode, theme.colors.get("primary").map_or("", String::as_str));
@@ -870,7 +871,7 @@ fn wallpaper(env: &Env, runner: &dyn Runner, image: Option<&str>) -> Result<()> 
     let settings = build::settings(env, runner, &repo)?.theme.unwrap_or_default();
     let theme = crate::theme::set(env, runner, &repo, &name, &settings)?;
     println!("theme {}", describe(&theme));
-    let activation = activate::activate(env, runner, &repo, &Terminal, Options::default())?;
+    let activation = activate::activate(env, runner, &repo, &Terminal, Options { no_root: true, ..Options::default() })?;
     finish(env, runner, &repo, &activation, false, false, &[])
 }
 
@@ -1334,6 +1335,12 @@ fn print_activation(env: &Env, repo: &Repo, activation: &Activation, dry_run: bo
         Step::SecretBackedUp { file, backup } => println!("backup {file}'s edited copy -> {}; `maw secret edit` keeps edits", env.pretty(backup)),
     });
 
+    // root steps a wallpaper change leaves alone
+    match activation.deferred.len() {
+        0 => {}
+        1 => println!("1 other change waits for `maw activate`"),
+        count => println!("{count} other changes wait for `maw activate`"),
+    }
     if dry_run && !activation.steps.is_empty() {
         println!("dry run, nothing changed");
     }

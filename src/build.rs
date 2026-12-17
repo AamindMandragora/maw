@@ -66,12 +66,14 @@ pub struct ServiceRef {
     pub enable: bool,
 }
 
-// dry_run writes nothing to out/; force overwrites files edited in place; no_build (activation only) skips nix and uses out/.maw/index.json
+// dry_run writes nothing to out/; force overwrites files edited in place; no_build (activation only) skips nix and uses out/.maw/index.json;
+// no_root (activation only) leaves what could ask for a password to the next activation
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
     pub dry_run: bool,
     pub force: bool,
     pub no_build: bool,
+    pub no_root: bool,
 }
 
 #[derive(Debug, Default)]

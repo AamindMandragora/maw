@@ -138,6 +138,8 @@ pub struct Activation {
     pub answered: Vec<String>,
     // services restarted for changed files that didn't come back up
     pub failed: Vec<(Scope, String)>,
+    // steps no_root left for the next activation
+    pub deferred: Vec<Step>,
 }
 
 // everything an activation would do, before any link is touched
@@ -146,6 +148,7 @@ pub struct Planned {
     pub wanted: Vec<Wanted>,
     pub copies: Vec<Wanted>,
     pub steps: Vec<Step>,
+    pub deferred: Vec<Step>,
     manifest: Manifest,
     next: Manifest,
 }
@@ -156,7 +159,7 @@ pub fn activate(env: &Env, runner: &dyn Runner, repo: &Repo, ask: &dyn Ask, opti
     let answered = if options.dry_run || options.no_build { Vec::new() } else { place_loose(env, runner, repo, ask)? };
     let planned = plan_activation(env, runner, repo, options)?;
     if options.dry_run {
-        return Ok(Activation { build: planned.build, steps: planned.steps, backups: Vec::new(), answered, failed: Vec::new() });
+        return Ok(Activation { build: planned.build, steps: planned.steps, backups: Vec::new(), answered, failed: Vec::new(), deferred: planned.deferred });
     }
 
     install_missing(env, runner, repo, &planned.build.settings, &planned.steps)?;
@@ -175,7 +178,7 @@ pub fn activate(env: &Env, runner: &dyn Runner, repo: &Repo, ask: &dyn Ask, opti
         index::write(env, repo, &planned.build, &placed).map_err(|error| ActivateError::Index(Box::new(error)))?;
         migrate_out(repo)?;
     }
-    Ok(Activation { build: planned.build, steps: planned.steps, backups, answered, failed })
+    Ok(Activation { build: planned.build, steps: planned.steps, backups, answered, failed, deferred: planned.deferred })
 }
 
 // builds (or with dry_run only renders, or with no_build reads the index), then plans every link without touching one
@@ -199,20 +202,34 @@ pub fn plan_activation(env: &Env, runner: &dyn Runner, repo: &Repo, options: Opt
     let linked: HashSet<&PathBuf> = wanted.iter().map(|file| &file.destination).collect();
     let (copy_steps, copied) = system::plan_copies(&manifest.system, &copies, &linked, options.force);
 
-    // services restart when any file they're made of is written or changes behind its link
-    let changed: HashSet<PathBuf> = links.iter().chain(&copy_steps).filter_map(written).cloned().collect();
+    // services restart when any file they're made of is written or changes behind its link; a copy left for later hasn't
+    let copying = copy_steps.iter().filter(|_| !options.no_root);
+    let changed: HashSet<PathBuf> = links.iter().chain(copying).filter_map(written).cloned().collect();
     let placed: HashSet<PathBuf> = manifest.files.keys().chain(manifest.system.copied.keys()).cloned().collect();
     let installs = missing_packages(env, runner, &build.state)?;
     let (service_steps, services) = system::plan_services(env, &build, &manifest.system, &changed, &placed, !installs.is_empty())?;
-    next.system = system::Record { copied, services };
+    next.system = match options.no_root {
+        true => system::keep_root(&manifest.system, services),
+        false => system::Record { copied, services },
+    };
     let (setting_steps, dconf) = desktop::plan(runner, env.session_bus, &build.dconf, &manifest.dconf, options.force);
     next.dconf = dconf;
 
     // packages, links, root copies, services, settings, loose files nobody placed, then reloads once everything is in place
     let unplaced = unplaced.into_iter().map(|file| Step::Unplaced { file });
     let reloads = reload_steps(&build, &changed);
-    let steps = installs.into_iter().chain(links).chain(copy_steps).chain(service_steps).chain(setting_steps).chain(skipped).chain(unplaced).chain(reloads).collect();
-    Ok(Planned { build, wanted, copies, steps, manifest, next })
+    let steps = installs.into_iter().chain(links).chain(copy_steps).chain(service_steps).chain(setting_steps).chain(skipped).chain(unplaced).chain(reloads);
+    let (deferred, steps) = steps.partition(|step| options.no_root && needs_root(step));
+    Ok(Planned { build, wanted, copies, steps, deferred, manifest, next })
+}
+
+// whether a step could stop to ask for a password: root files, system services, and package installs
+fn needs_root(step: &Step) -> bool {
+    match step {
+        Step::Install { .. } | Step::Copy { .. } | Step::Delete { .. } => true,
+        Step::Enable { scope, .. } | Step::Disable { scope, .. } | Step::Purge { scope, .. } | Step::Restart { scope, .. } => *scope == Scope::System,
+        _ => false,
+    }
 }
 
 // rendered files straight under out/ rather than in a machine's dir: once this machine's links point into out/<machine>/,
