@@ -1,6 +1,6 @@
 # Template file for 'maw'
 pkgname=maw
-version=0.2.4
+version=0.2.5
 revision=1
 build_style=cargo
 depends="nix git xbps"
@@ -9,7 +9,7 @@ maintainer="Advayth Pashupati <advaythp@gmail.com>"
 license="MIT"
 homepage="https://github.com/AamindMandragora/maw"
 distfiles="${homepage}/archive/refs/tags/v${version}.tar.gz"
-checksum=6423e13dc42daa7d804c8dcc91d1b069145d467794ba6a8d827fbfc2204548bd
+checksum=bd0c52d15111d99eea73a6e4b189485bfa91ad853244b9e919c5cc769c93ec94
 
 # maw reads its nix lib, shipped registry, and depmap from /usr/share/maw
 post_install() {
